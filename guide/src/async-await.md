@@ -102,16 +102,27 @@ async fn cancellable(#[pyo3(cancel_handle)] mut cancel: CancelHandle) {
 
 ## Interpreter shutdown
 
-Finish or cancel and await your tasks before closing the event loop.
-The first poll of a PyO3 coroutine registers an `atexit` handler.
-It stops new wakes and waits for other threads already waking coroutines to detach from Python.
-It does not join executor threads or cancel pending tasks.
+**Finish your tasks or cancel and await them before closing the event loop.**
+Stop any executor threads that can call Python before the interpreter exits.
+Avoid starting PyO3 coroutines in exit handlers, even if you imported the extension earlier.
 
-Once the handler starts, polling a pending coroutine closes it and raises `RuntimeError`.
+PyO3 registers an [`atexit` handler](https://docs.python.org/3/library/atexit.html) when Python first polls a PyO3 coroutine.
+When the handler runs, PyO3 ignores new wakes and waits for other threads already waking coroutines to detach from Python.
+It does not join executor threads or cancel pending tasks.
+Polling a pending coroutine after the handler starts closes it and raises `RuntimeError`.
 This releases any borrow held by an async method, even if you keep a reference to the coroutine.
-Avoid starting PyO3 coroutines in exit handlers. Python does not guarantee that handlers
-registered during shutdown will run, and PyO3 rejects first polls when it detects that
-Python's `threading` module is shutting down.
+
+Shutdown detection is best effort. Python runs exit handlers in reverse registration order,
+so your handler may run before PyO3's. If your handler triggers the first poll, Python
+does not guarantee that the newly registered PyO3 handler will run.
+The same limitation applies if that poll needs to replace a handler that
+`multiprocessing` cleared after a fork.
+
+Before registering a handler, PyO3 checks CPython's private `threading._SHUTTING_DOWN` flag.
+If the flag is set, PyO3 rejects the poll with `RuntimeError`.
+The flag can be missing or still false, for example if Python first imports `threading`
+inside an exit handler. In that case the poll can succeed and the interpreter can exit
+while a background thread is still waking the coroutine.
 
 ## The `Coroutine` type
 

@@ -86,7 +86,9 @@ impl WakeGuard {
     fn register(&'static self, py: Python<'_>) -> PyResult<()> {
         // CPython runs threading shutdown before atexit, while
         // sys.is_finalizing() is still false. A new handler registered
-        // from an exit callback might never run.
+        // from an exit callback might never run. This private flag is only
+        // a hint. It can be absent or still false if threading itself was
+        // first imported by an exit callback.
         if let Some(shutting_down) = py.import("threading")?.getattr_opt("_SHUTTING_DOWN")? {
             if shutting_down.is_truthy()? {
                 return Err(shutdown_error());
