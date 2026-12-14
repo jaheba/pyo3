@@ -100,6 +100,14 @@ async fn cancellable(#[pyo3(cancel_handle)] mut cancel: CancelHandle) {
 # }
 ```
 
+## Interpreter shutdown
+
+The first poll of a PyO3 coroutine registers an `atexit` handler.
+It waits for background threads already calling `loop.call_soon_threadsafe` to return.
+Once the handler starts, PyO3 ignores further wakes and polling a coroutine raises `RuntimeError`.
+Finish or cancel and await your tasks before closing the event loop.
+The handler does not join your executor threads or cancel pending tasks.
+
 ## The `Coroutine` type
 
 To make a Rust future awaitable in Python, PyO3 defines a [`Coroutine`]({{#PYO3_DOCS_URL}}/pyo3/coroutine/struct.Coroutine.html) type, which implements the Python [coroutine protocol](https://docs.python.org/3/library/collections.abc.html#collections.abc.Coroutine).

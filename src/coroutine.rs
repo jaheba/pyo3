@@ -81,11 +81,12 @@ impl Coroutine {
             }
             (None, _) => {}
         }
+        let wakes = waker::WakeGuard::get(py)?;
         // create a new waker, or try to reset it in place
         if let Some(waker) = self.waker.as_mut().and_then(Arc::get_mut) {
-            waker.reset();
+            waker.reset(wakes);
         } else {
-            self.waker = Some(Arc::new(AsyncioWaker::new()));
+            self.waker = Some(Arc::new(AsyncioWaker::new(wakes)));
         }
         let waker = Waker::from(self.waker.clone().unwrap());
         // poll the Rust future and forward its results if ready

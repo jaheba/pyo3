@@ -325,6 +325,10 @@ name = "test_coroutine"
 required-features = ["experimental-async"]
 
 [[test]]
+name = "test_coroutine_shutdown"
+required-features = ["experimental-async"]
+
+[[test]]
 name = "test_declarative_module"
 required-features = ["macros"]
 
