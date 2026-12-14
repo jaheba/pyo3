@@ -102,11 +102,16 @@ async fn cancellable(#[pyo3(cancel_handle)] mut cancel: CancelHandle) {
 
 ## Interpreter shutdown
 
-The first poll of a PyO3 coroutine registers an `atexit` handler.
-It waits for background threads already calling `loop.call_soon_threadsafe` to return.
-Once the handler starts, PyO3 ignores further wakes and polling a coroutine raises `RuntimeError`.
 Finish or cancel and await your tasks before closing the event loop.
-The handler does not join your executor threads or cancel pending tasks.
+The first poll of a PyO3 coroutine registers an `atexit` handler.
+It stops new wakes and waits for other threads already waking coroutines to detach from Python.
+It does not join executor threads or cancel pending tasks.
+
+Once the handler starts, polling a pending coroutine closes it and raises `RuntimeError`.
+This releases any borrow held by an async method, even if you keep a reference to the coroutine.
+Avoid starting PyO3 coroutines in exit handlers. Python does not guarantee that handlers
+registered during shutdown will run, and PyO3 rejects first polls when it detects that
+Python's `threading` module is shutting down.
 
 ## The `Coroutine` type
 

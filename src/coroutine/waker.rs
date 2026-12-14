@@ -1,97 +1,11 @@
+use super::shutdown::WakeGuard;
 use crate::sync::PyOnceLock;
 use crate::types::PyCFunction;
 use crate::types::any::PyAnyMethods;
 use crate::{Bound, Py, PyAny, PyResult, Python, intern, wrap_pyfunction};
 use alloc::sync::Arc;
 use alloc::task::Wake;
-use core::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(wip_feature_std))]
-use parking_lot::RwLock;
 use pyo3_macros::pyfunction;
-#[cfg(wip_feature_std)]
-use std::sync::RwLock;
-
-/// The loop can finish while a worker is still inside call_soon_threadsafe.
-/// Close admission before waiting for those workers to detach from Python.
-pub(super) struct WakeGuard {
-    closing: AtomicBool,
-    active: RwLock<()>,
-    #[cfg(wip_feature_std)]
-    pid: u32,
-    #[cfg(wip_feature_std)]
-    child: PyOnceLock<Arc<WakeGuard>>,
-}
-
-impl WakeGuard {
-    pub(super) fn get(py: Python<'_>) -> PyResult<&'static Self> {
-        static WAKES: PyOnceLock<Arc<WakeGuard>> = PyOnceLock::new();
-        let guard = Self::get_or_register(py, &WAKES)?;
-        #[cfg(wip_feature_std)]
-        let guard = guard.for_process(py)?;
-        if guard.closing.load(Ordering::Acquire) {
-            return Err(crate::exceptions::PyRuntimeError::new_err(
-                "cannot poll a coroutine during interpreter shutdown",
-            ));
-        }
-        Ok(guard)
-    }
-
-    // A fork can leave the parent's lock held by a vanished thread. Each
-    // child needs its own lock and hook, even when it inherits the parent's.
-    #[cfg(wip_feature_std)]
-    fn for_process(&self, py: Python<'_>) -> PyResult<&Self> {
-        let mut guard = self;
-        while guard.pid != std::process::id() {
-            guard = Self::get_or_register(py, &guard.child)?;
-        }
-        Ok(guard)
-    }
-
-    fn get_or_register<'a>(py: Python<'_>, slot: &'a PyOnceLock<Arc<Self>>) -> PyResult<&'a Self> {
-        if let Some(guard) = slot.get(py) {
-            return Ok(guard);
-        }
-        // Do not hold the initialization lock while importing or calling Python.
-        // Concurrent first polls can register extra hooks, each with an idle lock.
-        let guard = Arc::new(Self {
-            closing: AtomicBool::new(false),
-            active: RwLock::new(()),
-            #[cfg(wip_feature_std)]
-            pid: std::process::id(),
-            #[cfg(wip_feature_std)]
-            child: PyOnceLock::new(),
-        });
-        let hook = ExitHook(guard.clone());
-        let callback = PyCFunction::new_closure(py, None, None, move |args, _| {
-            hook.close(args.py());
-        })?;
-        py.import("atexit")?.call_method1("register", (callback,))?;
-        let _ = slot.set(py, guard);
-        Ok(slot.get(py).unwrap())
-    }
-}
-
-struct ExitHook(Arc<WakeGuard>);
-
-impl ExitHook {
-    fn close(&self, py: Python<'_>) {
-        #[cfg(wip_feature_std)]
-        if self.0.pid != std::process::id() {
-            return;
-        }
-        self.0.closing.store(true, Ordering::Release);
-        py.detach(|| drop(self.0.active.write()));
-    }
-}
-
-impl Drop for ExitHook {
-    fn drop(&mut self) {
-        // CPython can clear a hook registered during atexit without calling it.
-        if !self.0.closing.load(Ordering::Acquire) {
-            Python::try_attach(|py| self.close(py));
-        }
-    }
-}
 
 /// Lazy `asyncio.Future` wrapper, implementing [`Wake`] by calling `Future.set_result`.
 ///
@@ -135,22 +49,9 @@ impl Wake for AsyncioWaker {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        #[cfg(wip_feature_std)]
-        if self.guard.pid != std::process::id() {
-            return;
-        }
-        // Never block a recursive wake behind the exit hook's write lock.
-        #[cfg(wip_feature_std)]
-        let Ok(_active) = self.guard.active.try_read() else {
+        let Some(_active) = self.guard.enter() else {
             return;
         };
-        #[cfg(not(wip_feature_std))]
-        let Some(_active) = self.guard.active.try_read() else {
-            return;
-        };
-        if self.guard.closing.load(Ordering::Acquire) {
-            return;
-        }
         Python::try_attach(|py| {
             if let Some(loop_and_future) = self.inner.get_or_init(py, || None) {
                 loop_and_future

@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub(crate) mod cancel;
+mod shutdown;
 mod waker;
 
 pub use cancel::CancelHandle;
@@ -81,7 +82,17 @@ impl Coroutine {
             }
             (None, _) => {}
         }
-        let wakes = waker::WakeGuard::get(py)?;
+
+        let wakes = match shutdown::WakeGuard::get(py) {
+            Ok(guard) => guard,
+            Err(err) => {
+                // A failed poll ends the coroutine. Release any receiver
+                // borrow even if Python keeps the coroutine alive.
+                self.close();
+                return Err(err);
+            }
+        };
+
         // create a new waker, or try to reset it in place
         if let Some(waker) = self.waker.as_mut().and_then(Arc::get_mut) {
             waker.reset(wakes);
